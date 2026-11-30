@@ -1,11 +1,12 @@
 import os
+import re
 import shutil
 import sys
 from collections import namedtuple
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Union, Any
+from typing import Union, Any, Sequence
 
 import markdown as markdown
 import requests as requests
@@ -34,9 +35,28 @@ def _get_today() -> str:
     return datetime.now().strftime('%Y-%m-%d')
 
 
-def _get_executable(base_path: Path, pattern: str) -> Path:
-    paths = list(Path(outpath).joinpath(base_path).glob(pattern))
-    return paths[0] if paths else Path()
+# Version formats as used in the changelog files of FinalCif, StructureFinder and DSR:
+# 'v180', '244', '222-1' (revision of 222), '1.7.7' and '1.7.1-1'.
+_VERSION_RE = re.compile(r'(?<![A-Za-z0-9.])v?(\d+(?:\.\d+)*)(?:-(\d+)(?![A-Za-z0-9]))?')
+
+
+def _version_key(path: Path) -> tuple[tuple[int, ...], int]:
+    """
+    Extracts the version number from a file name like 'FinalCif-setup-x64-v180.exe' or 'DSR-setup-222-1.exe'.
+    Numbers attached to letters (e.g. x64, win7) are ignored. The last matching number is the version.
+    Returns (version, revision), so that '222-1' is newer than '222' and '180' is newer than '1.7.7'.
+    """
+    matches = _VERSION_RE.findall(path.stem)
+    if not matches:
+        return (0,), 0
+    version, revision = matches[-1]
+    return tuple(int(x) for x in version.split('.')), int(revision or 0)
+
+
+def _get_executables(base_path: Path, pattern: str) -> list[Path]:
+    """Returns all files matching pattern, sorted by version number, newest first."""
+    paths = [p for p in Path(outpath).joinpath(base_path).glob(pattern) if _is_there(p)]
+    return sorted(paths, key=_version_key, reverse=True)
 
 
 def _is_there(file):
@@ -44,7 +64,7 @@ def _is_there(file):
 
 
 def _get_version_number(base_path):
-    version_txt = _get_executable(base_path, 'version.txt')
+    version_txt = Path(outpath).joinpath(base_path, 'version.txt')
     if version_txt.exists() and version_txt.is_file():
         return version_txt.read_text(encoding='utf-8')
     else:
@@ -105,11 +125,9 @@ def render_md(site: 'Site', template: Template, **kwargs):
 def dsr(_: Template) -> dict:
     context = {}
     base_path = Path('./files/dsr')
-    windows = _get_executable(base_path, 'DSR-setup*.exe')
-    ubuntu = _get_executable(base_path, 'dsr*.deb')
-    suse = _get_executable(base_path, 'DSR*.rpm')
-    mac = _get_executable(base_path, 'DSR*.dmg')
-    files = _get_files_context(mac, suse, ubuntu, windows, windows_version=10)
+    windows = _get_executables(base_path, 'DSR-setup*.exe')
+    mac = _get_executables(base_path, 'DSR*.dmg')
+    files = _get_files_context(windows=windows, mac=mac)
     item = namedtuple('item', 'name, date, system')
     files.append(item(name='<a href=files/dsr/docs/index.html#installation target=_blank>manual installation</a>',
                       date='',
@@ -127,13 +145,10 @@ def dsr(_: Template) -> dict:
 def structurefinder(template):
     context = {}
     base_path = Path('./files/structurefinder/')
-    windows = _get_executable(base_path, 'StructureFinder-*.exe')
-    ubuntu = _get_executable(base_path, 'StructureFinder*_ubuntu')
-    suse = _get_executable(base_path, 'StructureFinder*_opensuse')
-    mac = _get_executable(base_path, 'StructureFinder*macos.app.zip')
-    zip_file = _get_executable(base_path, 'strf_cmd*.zip')
-    files = _get_files_context(mac, suse, ubuntu, windows, other1=zip_file,
-                               ubuntu_version=20, windows_version=10)
+    windows = _get_executables(base_path, 'StructureFinder-*.exe')
+    mac = _get_executables(base_path, 'StructureFinder*macos.app.zip')
+    zip_file = _get_executables(base_path, 'strf_cmd*.zip')
+    files = _get_files_context(windows=windows, mac=mac, other1=zip_file)
     context.update(
         {'version'  : _get_version_number(base_path),
          'link_base': base_path,
@@ -146,14 +161,9 @@ def structurefinder(template):
 def finalcif(template):
     context = {}
     base_path = Path('./files/finalcif')
-    windows = _get_executable(base_path, 'FinalCif-setup-x64-*.exe')
-    windows7 = _get_executable(base_path, 'FinalCif-setup-x64_win7*.exe')
-    ubuntu = _get_executable(base_path, 'FinalCif*ubuntu')
-    suse = _get_executable(base_path, 'FinalCif*opensuse')
-    mac = _get_executable(base_path, 'Finalcif*macos.app.zip')
-    files = _get_files_context(mac, suse, ubuntu, windows, windows7=windows7,
-                               ubuntu_version=20,
-                               windows_version=10)
+    windows = _get_executables(base_path, 'FinalCif-setup-x64-*.exe')
+    mac = _get_executables(base_path, 'Finalcif*macos.app.zip')
+    files = _get_files_context(windows=windows, mac=mac)
     item = namedtuple('item', 'name, date, system')
     files.append(item(name='<a href=files/finalcif/docs/index.html#any-system target=_blank>manual installation</a>',
                       date='',
@@ -168,27 +178,21 @@ def finalcif(template):
     return context
 
 
-def _get_files_context(mac=Path(), suse=Path(), ubuntu=Path(), windows=Path(), other1=Path(), windows7=Path(),
-                       ubuntu_version=16,
-                       windows_version=7):
-    files = []
+def _get_files_context(windows: Sequence[Path] = (), mac: Sequence[Path] = (), other1: Sequence[Path] = (),
+                       windows_version=10):
+    """
+    Returns all files of all systems ordered by version number (newest first).
+    Files with the same version keep the system order below.
+    """
     item = namedtuple('item', 'name, date, system')
-    if _is_there(windows):
-        files.append(
-            item(name=windows.name, date=_get_modified_date(windows), system=f'Windows {windows_version} and up'))
-    if _is_there(windows7):
-        files.append(
-            item(name=windows7.name, date=_get_modified_date(windows7), system=f'Windows 7 and up'))
-    if _is_there(ubuntu):
-        files.append(
-            item(name=ubuntu.name, date=_get_modified_date(ubuntu), system=f'Ubuntu Linux {ubuntu_version}'))
-    if _is_there(suse):
-        files.append(item(name=suse.name, date=_get_modified_date(suse), system='OpenSuSE Linux 15.2'))
-    if _is_there(mac):
-        files.append(item(name=mac.name, date=_get_modified_date(mac), system='MacOS 11.6'))
-    if _is_there(other1):
-        files.append(item(name=other1.name, date=_get_modified_date(other1), system='Web Interface'))
-    return files
+    systems = [
+        (windows, f'Windows {windows_version} and up'),
+        (mac, 'MacOS 11.6'),
+        (other1, 'Web Interface'),
+    ]
+    paths = [(path, system) for files, system in systems for path in files if _is_there(path)]
+    paths.sort(key=lambda p: _version_key(p[0]), reverse=True)
+    return [item(name=path.name, date=_get_modified_date(path), system=system) for path, system in paths]
 
 
 def copy_new_files_and_pics(outpath):
