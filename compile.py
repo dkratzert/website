@@ -281,7 +281,7 @@ def get_strf_changelog():
 
 def get_dsr_changelog():
     _fetch_and_write(
-        'https://raw.githubusercontent.com/dkratzert/DSR/master/setup/Output/changelog.txt',
+        'https://raw.githubusercontent.com/dkratzert/DSR/master/docs/changelog.txt',
         Path('dkratzert/templates/dsrchangelog.md'),
     )
 
