@@ -54,9 +54,9 @@ def _version_key(path: Path) -> tuple[tuple[int, ...], int]:
 
 
 def _get_executables(base_path: Path, pattern: str) -> list[Path]:
-    """Returns all files matching pattern, sorted by version number, newest first."""
+    """Returns all files matching pattern, sorted by version number, oldest first."""
     paths = [p for p in Path(outpath).joinpath(base_path).glob(pattern) if _is_there(p)]
-    return sorted(paths, key=_version_key, reverse=True)
+    return sorted(paths, key=_version_key)
 
 
 def _is_there(file):
@@ -181,7 +181,7 @@ def finalcif(template):
 def _get_files_context(windows: Sequence[Path] = (), mac: Sequence[Path] = (), other1: Sequence[Path] = (),
                        windows_version=10):
     """
-    Returns all files of all systems ordered by version number (newest first).
+    Returns all files of all systems ordered by version number (oldest first).
     Files with the same version keep the system order below.
     """
     item = namedtuple('item', 'name, date, system')
@@ -191,7 +191,7 @@ def _get_files_context(windows: Sequence[Path] = (), mac: Sequence[Path] = (), o
         (other1, 'Web Interface'),
     ]
     paths = [(path, system) for files, system in systems for path in files if _is_there(path)]
-    paths.sort(key=lambda p: _version_key(p[0]), reverse=True)
+    paths.sort(key=lambda p: _version_key(p[0]))
     return [item(name=path.name, date=_get_modified_date(path), system=system) for path, system in paths]
 
 
